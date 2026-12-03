@@ -10,7 +10,7 @@ Fases (se pasa de una a otra sola):
     3. FONDO          mediana de varios frames de la plantilla vacía
     4. CLASIFICACION  detección por color + Kalman; al colocarse, ¿está en su zona?
 
-Teclas: q salir | r reiniciar el desbloqueo | k volver a detectar la plantilla | p pausa
+Teclas: q salir | r reiniciar el desbloqueo | k volver a detectar la plantilla | p pausa | e estadística
 """
 import argparse
 import csv
@@ -22,13 +22,14 @@ import numpy as np
 import config as C
 from tracking import PLACED, dist, update_tracks
 from unlock import GRANTED, Unlock, put_text
+from stats import draw_stats, print_stats
 from vision import (background_color_masks, detect_pieces, find_template, load_calibration,
                     make_background, template_homography, to_mm, undistort_maps, zone_at)
 
 DESBLOQUEO, PLANTILLA, FONDO, CLASIFICACION = "DESBLOQUEO", "PLANTILLA", "FONDO", "CLASIFICACION"
 
 
-def evaluate(t, zones, evaluated, writer):
+def evaluate(t, zones, evaluated, writer, seconds):
     """¿Está la ficha en la zona de su color? Devuelve (texto, color BGR) o None si no cuenta.
 
     `evaluated` guarda las fichas ya evaluadas que siguen en la plantilla: si es la misma
@@ -47,7 +48,7 @@ def evaluate(t, zones, evaluated, writer):
     t.result = (zone == t.color)
     evaluated.append({"color": t.color, "pos": t.placed_mm, "zone": zone, "ok": t.result})
     writer.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), t.id, t.color, round(t.placed_mm[0], 1),
-                     round(t.placed_mm[1], 1), zone, int(t.result)])
+                     round(t.placed_mm[1], 1), zone, int(t.result), round(seconds, 1)])
     if t.result:
         return f"CORRECTO: {t.color}", (0, 200, 0)
     return f"INCORRECTO: {t.color} en zona {zone or 'ninguna'}", (0, 0, 255)
@@ -103,11 +104,14 @@ def main():
     bg_frames = []
     tracks, evaluated, feedback = [], [], None
     stats = {"ok": 0, "bad": 0}
+    records = []                                   # estadística: una entrada por ficha evaluada
+    first_seen = {}                                # id de ficha -> momento en que apareció
+    show_stats = False
     C.LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = C.LOG_DIR / f"session_{time.strftime('%Y%m%d_%H%M%S')}.csv"
     log_file = open(log_path, "w", newline="", encoding="utf-8")
     writer = csv.writer(log_file)
-    writer.writerow(["timestamp", "track_id", "color", "x_mm", "y_mm", "zone", "correct"])
+    writer.writerow(["timestamp", "track_id", "color", "x_mm", "y_mm", "zone", "correct", "seconds"])
     out_video, paused, fps, t_prev = None, False, 0.0, time.time()
 
     while True:
@@ -155,15 +159,22 @@ def main():
             else:
                 detections, _, _ = detect_pieces(frame, H, background, bg_masks)
                 tracks, placed = update_tracks(tracks, detections)
+                for t in tracks:
+                    first_seen.setdefault(t.id, clock())
                 for t in placed:
-                    msg = evaluate(t, zones, evaluated, writer)
+                    seconds = clock() - first_seen[t.id]   # desde que apareció hasta que se colocó
+                    msg = evaluate(t, zones, evaluated, writer, seconds)
                     if msg:
                         stats["ok" if t.result else "bad"] += 1
+                        records.append({"color": t.color, "zone": zone_at(t.placed_mm, zones),
+                                        "ok": t.result, "seconds": seconds})
                         feedback = (*msg, clock() + C.FEEDBACK_SECONDS)
                         print(f"[{frame_idx}] {msg[0]}")
                 if feedback and clock() > feedback[2]:
                     feedback = None
                 view = draw(frame, H, corners, tracks, stats, feedback)
+                if show_stats:
+                    view = draw_stats(frame, records)
 
             now = time.time()                       # FPS reales (media móvil)
             fps = 0.9 * fps + 0.1 / max(now - t_prev, 1e-6) if fps else 1 / max(now - t_prev, 1e-6)
@@ -186,6 +197,8 @@ def main():
             streak, last_corners, bg_frames, tracks, phase = 0, None, [], [], PLANTILLA
         elif key == ord("p"):
             paused = not paused
+        elif key == ord("e"):                       # estadística de la sesión
+            show_stats = not show_stats
 
     cap.release()
     if out_video is not None:
@@ -195,6 +208,11 @@ def main():
     print(f"Fase final: {phase} | desbloqueo leído: {unlock.sequence}")
     print(f"Fichas evaluadas: {stats['ok'] + stats['bad']}  correctas: {stats['ok']}  "
           f"incorrectas: {stats['bad']}  -> {log_path}")
+    if records:                                   # estadística: por consola y como imagen
+        print_stats(records)
+        img_path = C.OUTPUT_DIR / f"estadistica_{time.strftime('%Y%m%d_%H%M%S')}.png"
+        cv2.imwrite(str(img_path), draw_stats(view, records))   # sobre la última imagen mostrada
+        print("Panel guardado en", img_path)
 
 
 if __name__ == "__main__":
