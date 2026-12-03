@@ -1,13 +1,3 @@
-"""Seguimiento de fichas: un filtro de Kalman por ficha (Lab 5, apartado D).
-
-Todo en mm sobre la mesa (gracias a la homografía). Cada frame:
-    1. PREDECIR  la posición de cada track con su Kalman.
-    2. ASOCIAR   detecciones y tracks del mismo color (algoritmo húngaro sobre las distancias).
-    3. CORREGIR  cada track con su detección; si lleva STILL_FRAMES quieto y sin la mano
-                 encima, pasa a COLOCADA y se devuelve para evaluarlo.
-    4. BORRAR    los tracks que llevan demasiado sin verse.
-    5. CREAR     un track por cada detección sin asociar.
-"""
 from collections import Counter, deque
 import itertools
 
@@ -22,7 +12,9 @@ _ids = itertools.count(1)
 
 
 def make_kalman(x, y):
-    """Kalman de velocidad constante como en el Lab 5: estado [x, y, vx, vy], medida [x, y]."""
+    """
+    Kalman de velocidad constante
+    """
     kf = cv2.KalmanFilter(4, 2)
     kf.measurementMatrix = np.array([[1, 0, 0, 0],
                                      [0, 1, 0, 0]], np.float32)
@@ -50,7 +42,7 @@ class Track:
         self.trail = deque([det["center_px"]], maxlen=60)                 # para dibujar la trayectoria
         self.predicted = det["center_mm"]
         self.placed_mm = None
-        self.result = None                   # True / False cuando se evalúa
+        self.result = None                   
 
     @property
     def shape(self):
@@ -78,20 +70,22 @@ def dist(a, b):
 
 
 def update_tracks(tracks, detections):
-    """Un paso del tracker. Devuelve (tracks, fichas que se acaban de colocar)."""
+    """
+    Un paso del tracker. 
+    """
     placed = []
     # 1. Predecir
     for t in tracks:
         p = t.kf.predict()
         t.predicted = (float(p[0, 0]), float(p[1, 0]))
 
-    # 2. Asociar: coste = distancia (mm) si mismo color y cerca; si no, "imposible"
+    # 2. Asociar: coste = distancia (mm) si mismo color y cerca, si no, imposible
     cost = np.full((len(tracks), len(detections)), 1e6)
     for i, t in enumerate(tracks):
         for j, d in enumerate(detections):
             if d["color"] == t.color:
                 c = dist(t.predicted, d["center_mm"])
-                if t.state == PLACED:                       # una colocada se busca en su sitio
+                if t.state == PLACED:                       
                     c = min(c, dist(t.placed_mm, d["center_mm"]))
                 if c <= C.MATCH_MAX_DIST_MM:
                     cost[i, j] = c
@@ -114,7 +108,7 @@ def update_tracks(tracks, detections):
         elif t.state == PLACED and dist(d["center_mm"], t.placed_mm) > C.MOVE_AWAY_MM:
             t.state, t.placed_mm, t.result = MOVING, None, None      # la han vuelto a coger
 
-    # 4. Borrar los perdidos (y los no confirmados que desaparecen enseguida: ruido)
+    # 4. Borrar los perdidos 
     matched = {i for i, _ in matches}
     for i, t in enumerate(tracks):
         if i not in matched:

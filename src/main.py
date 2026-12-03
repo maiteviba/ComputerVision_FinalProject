@@ -1,16 +1,3 @@
-"""Clasificador de fichas por color en tiempo real.
-
-    python main.py                                    # cámara de config.VIDEO_SOURCE (DroidCam)
-    python main.py --source 0                         # webcam
-
-Fases (se pasa de una a otra sola):
-    1. DESBLOQUEO     fichas sobre la mesa, sin plantilla; se reconoce su FORMA (unlock.py)
-    2. PLANTILLA      los 4 marcos visibles y quietos -> homografía imagen -> mm
-    3. FONDO          mediana de varios frames de la plantilla vacía
-    4. CLASIFICACION  detección por color + Kalman; al colocarse, ¿está en su zona?
-
-Teclas: q salir | r reiniciar el desbloqueo | k volver a detectar la plantilla | p pausa | e estadística
-"""
 import argparse
 import threading
 import time
@@ -21,7 +8,7 @@ import numpy as np
 import config as C
 from tracking import PLACED, dist, update_tracks
 from unlock import GRANTED, Unlock, put_text
-from stats import draw_stats, print_stats
+from stats import draw_stats
 from vision import (background_color_masks, detect_pieces, find_template, load_calibration,
                     make_background, template_homography, to_mm, undistort_maps, zone_at)
 
@@ -29,11 +16,8 @@ DESBLOQUEO, PLANTILLA, FONDO, CLASIFICACION = "DESBLOQUEO", "PLANTILLA", "FONDO"
 
 
 class LatestFrame:
-    """Lee la cámara en un hilo aparte y guarda solo el ÚLTIMO frame.
-
-    Con DroidCam por wifi, cap.read() devuelve los frames en cola: si el programa tarda un poco
-    más que la cámara, se acumula retraso y la imagen va "por detrás". Así siempre se procesa
-    lo que está viendo la cámara ahora. (Con un vídeo grabado no se usa: hay que leerlos todos.)
+    """
+    Lee la cámara en un hilo aparte y guarda solo el último frame.
     """
 
     def __init__(self, cap):
@@ -54,8 +38,9 @@ class LatestFrame:
 
 
 def touches_frame(t, bg_masks):
-    """¿Toca la ficha un marco de su mismo color? Entonces se ve recortada y no se puede
-    comprobar su calidad (le faltarían agujeros)."""
+    """
+    Función que comprueba si una ficha toca un frame de su mismo color.
+    """
     piece = np.zeros(bg_masks[t.color].shape, np.uint8)
     cv2.drawContours(piece, [t.det["contour"]], -1, 255, -1)
     piece = cv2.dilate(piece, np.ones((9, 9), np.uint8))
@@ -63,21 +48,22 @@ def touches_frame(t, bg_masks):
 
 
 def evaluate(t, zones, bg_masks, evaluated):
-    """¿Está la ficha en la zona de su color y sin defectos? Devuelve (texto, color BGR) o None.
-
-    `evaluated` guarda las fichas ya evaluadas que siguen en la plantilla: si es la misma
-    (mismo color, cerca y en la misma zona; p. ej. la mano la ha empujado o el tracker la
-    ha perdido un momento), no se vuelve a contar.
+    """
+    Comprueba que la ficha esté en el lugar correcto
     """
     zone = zone_at(t.placed_mm, zones)
+    # fuera de las hojas
     if not (0 <= t.placed_mm[0] <= C.SHEET_W_MM and 0 <= t.placed_mm[1] <= C.SHEET_H_MM):
-        return None                                          # fuera de las hojas
+        return None                                          
+    
     prev = next((e for e in evaluated if e["color"] == t.color and dist(e["pos"], t.placed_mm) < C.DEDUP_MM), None)
     if prev is not None and prev["zone"] == zone:
         prev["pos"], t.result = t.placed_mm, prev["ok"]
         return None
+    
+    # ha cambiado de zona: se evalúa otra vez
     if prev is not None:
-        evaluated.remove(prev)                               # ha cambiado de zona: se evalúa otra vez
+        evaluated.remove(prev)                               
 
     # Control de calidad: manchas siempre; agujeros solo si la ficha se ve entera
     shape, holes, stains = t.shape
@@ -97,12 +83,13 @@ def evaluate(t, zones, bg_masks, evaluated):
 
 
 def warn_prediction(out, t, zones):
-    """Ampliación: Kalman como PREDICCIÓN. Mientras la ficha se mueve se extrapola su
-    posición PREDICT_FRAMES frames (x + vx·k, y + vy·k); si va a una zona que no es la
-    de su color, se avisa ANTES de soltarla."""
+    """
+    Predicción de movimeinto con Kalman
+    """
     vx, vy = t.velocity
     if np.hypot(vx, vy) < C.PREDICT_MIN_SPEED:
         return
+    
     x, y = t.position
     target = zone_at((x + vx * C.PREDICT_FRAMES, y + vy * C.PREDICT_FRAMES), zones)
     if target is not None and target != t.color:
@@ -111,28 +98,38 @@ def warn_prediction(out, t, zones):
 
 
 def draw(frame, H, zones, corners, tracks, stats, feedback):
+    
     out = frame.copy()
-    for color, pts in corners.items():                       # zonas
+
+    # Zonas:
+    for color, pts in corners.items():                       
         cv2.polylines(out, [pts.astype(np.int32)], True, C.DRAW_COLORS[color], 2)
-    for t in tracks:                                         # fichas
+    
+    # Fichas:
+    for t in tracks:                                         
         if t.hits < C.MIN_HITS:
             continue
+
         col = (255, 255, 255) if t.result is None else (0, 220, 0) if t.result else (0, 0, 255)
-        if t.missing == 0:                                   # bounding box girada (minAreaRect)
+        if t.missing == 0:                                  
             box = np.int32(cv2.boxPoints(cv2.minAreaRect(t.det["contour"])))
             cv2.polylines(out, [box], True, col, 3 if t.state == PLACED else 1)
-        cv2.polylines(out, [np.int32(t.trail)], False, C.DRAW_COLORS[t.color], 1)
+
+        cv2.polylines(out, [np.int32(t.trail)], False, C.DRAW_COLORS[t.color], 1)        
         px = to_mm([t.position], np.linalg.inv(H))[0]        # posición estimada por Kalman
         cv2.circle(out, (int(px[0]), int(px[1])), 4, (255, 0, 255), -1)
         x, y = np.int32(t.det["center_px"])
         put_text(out, f"#{t.id} {t.color} {t.shape[0]}" + (" [colocada]" if t.state == PLACED else "")
                  + (" MANCHA" if t.shape[2] else ""),
                  (x + 10, y - 10), 0.45, col)
+        
         if t.state != PLACED and t.missing == 0:
             warn_prediction(out, t, zones)
+
     ok, bad = stats["ok"], stats["bad"]
     put_text(out, f"piezas: {ok + bad}  ok: {ok}  mal: {bad}  acierto: {100 * ok / max(ok + bad, 1):.0f}%",
              (10, 28), 0.5, (0, 255, 0))
+    
     if feedback:
         put_text(out, feedback[0], (10, out.shape[0] - 20), 0.55, feedback[1])
     return out
@@ -149,11 +146,12 @@ def main():
     cap = cv2.VideoCapture(source)
     if not cap.isOpened():
         raise SystemExit(f"No se pudo abrir la fuente de vídeo: {args.source}")
+    
     is_file = isinstance(source, str) and not source.startswith("http")
     reader = cap if is_file else LatestFrame(cap)
     fps_video = cap.get(cv2.CAP_PROP_FPS) or 30
     frame_idx = 0
-    clock = (lambda: frame_idx / fps_video) if is_file else time.time   # tiempo del vídeo o real
+    clock = (lambda: frame_idx / fps_video) if is_file else time.time   
 
     calib = None if args.no_undistort else load_calibration(C.CALIBRATION_FILE)
     maps = None
@@ -175,22 +173,26 @@ def main():
             ok, frame = reader.read()
             if not ok:
                 break
+
             frame_idx += 1
-            if calib is not None and maps is None:  # Lab 2: corrección de la distorsión
+            if calib is not None and maps is None:  
                 K, dist, size = calib
                 if size == (frame.shape[1], frame.shape[0]):
                     maps = undistort_maps(K, dist, size)
-                else:                              # K solo vale para el tamaño de las fotos del damero
+                else:                              
                     print(f"Calibración hecha a {size[0]}x{size[1]} y la cámara da "
                           f"{frame.shape[1]}x{frame.shape[0]}: no se corrige la distorsión")
                     calib = None
+            
             if maps is not None:
                 frame = cv2.remap(frame, maps[0], maps[1], cv2.INTER_LINEAR)
-            if window_size is None:                # la ventana se muestra al tamaño ORIGINAL de la cámara
+            
+            if window_size is None:                
                 window_size = (frame.shape[1], frame.shape[0])
-                cv2.namedWindow("Clasificador", cv2.WINDOW_NORMAL)    # ventana redimensionable
+                cv2.namedWindow("Clasificador", cv2.WINDOW_NORMAL)    
                 cv2.resizeWindow("Clasificador", *window_size)
-            if frame.shape[1] > C.PROC_WIDTH:      # se procesa a menor resolución: 4 veces menos píxeles
+            
+            if frame.shape[1] > C.PROC_WIDTH:     
                 scale = C.PROC_WIDTH / frame.shape[1]
                 frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             view = frame.copy()
@@ -243,9 +245,9 @@ def main():
                     feedback = None
                 view = draw(frame, H, zones, corners, tracks, stats, feedback)
                 if show_stats:
-                    view = draw_stats(cv2.resize(frame, window_size), records)   # a tamaño de ventana: cabe entero
+                    view = draw_stats(cv2.resize(frame, window_size), records)   
 
-            now = time.time()                       # FPS reales (media móvil)
+            now = time.time()                       # FPS reales 
             fps = 0.9 * fps + 0.1 / max(now - t_prev, 1e-6) if fps else 1 / max(now - t_prev, 1e-6)
             t_prev = now
             put_text(view, f"FPS: {fps:.1f}", (view.shape[1] - 110, 55), 0.5)
@@ -257,11 +259,11 @@ def main():
             break
         elif key == ord("r"):
             unlock, t_granted, phase = Unlock(), None, DESBLOQUEO
-        elif key == ord("k"):                       # se ha movido la cámara o la plantilla
+        elif key == ord("k"):                       
             streak, last_corners, bg_frames, tracks, phase = 0, None, [], [], PLANTILLA
         elif key == ord("p"):
             paused = not paused
-        elif key == ord("e"):                       # estadística de la sesión
+        elif key == ord("e"):                       
             show_stats = not show_stats
 
     if not is_file:
@@ -271,8 +273,6 @@ def main():
     print(f"Fase final: {phase} | desbloqueo leído: {unlock.sequence}")
     print(f"Fichas evaluadas: {stats['ok'] + stats['bad']}  correctas: {stats['ok']}  "
           f"incorrectas: {stats['bad']}")
-    if records:                                   # estadística por consola
-        print_stats(records)
 
 
 if __name__ == "__main__":

@@ -1,29 +1,17 @@
-"""Estadística de la sesión (ampliación).
-
-Cada ficha evaluada se guarda como un registro: {"color", "zone", "ok", "seconds"}
-  - color:   color de la ficha
-  - zone:    zona donde se ha dejado (None = fuera de las zonas)
-  - ok:      True si la zona es la de su color
-  - seconds: tiempo desde que apareció la ficha hasta que se colocó
-
-Con esos registros se calcula:
-  - totales y porcentaje de acierto;
-  - aciertos y errores por color;
-  - tiempo medio por ficha;
-  - matriz de confusión: filas = color de la ficha, columnas = zona donde se dejó.
-    La diagonal son los aciertos; lo demás, los errores (y en qué zona se cometen).
-"""
 import cv2
 import numpy as np
 
 import config as C
 
-COLORS = list(C.COLOR_RANGES)                 # rojo, amarillo, verde, azul
-ZONES = COLORS + [None]                       # None = fuera de las zonas
+COLORS = list(C.COLOR_RANGES)                 
+ZONES = COLORS + [None]                       
 
 
 def summary(records):
-    """Totales, acierto, tiempo medio y resultados por color."""
+    """
+    Estadísticas
+    """
+
     n = len(records)
     ok = sum(r["ok"] for r in records)
     by_color = {c: {"ok": sum(r["ok"] for r in records if r["color"] == c),
@@ -34,29 +22,19 @@ def summary(records):
 
 
 def confusion(records):
-    """Matriz de confusión: M[i, j] = fichas de color COLORS[i] dejadas en la zona ZONES[j]."""
+    """
+    Matriz de colores
+    """
     M = np.zeros((len(COLORS), len(ZONES)), int)
     for r in records:
         M[COLORS.index(r["color"]), ZONES.index(r["zone"])] += 1
     return M
 
 
-def print_stats(records):
-    """Resumen por consola (al salir del programa)."""
-    s, M = summary(records), confusion(records)
-    print("\n===== Estadística de la sesión =====")
-    print(f"Fichas: {s['total']}   correctas: {s['ok']}   incorrectas: {s['bad']}   "
-          f"acierto: {s['accuracy']:.0f} %   tiempo medio por ficha: {s['mean_time']:.1f} s")
-    for c, v in s["by_color"].items():
-        print(f"  {c:9s} ok: {v['ok']}   mal: {v['bad']}")
-    print("\nMatriz de confusión (filas: color de la ficha, columnas: zona donde se dejó)")
-    print(" " * 10 + "".join(f"{z or 'fuera':>9s}" for z in ZONES))
-    for c, row in zip(COLORS, M):
-        print(f"{c:>10s}" + "".join(f"{v:9d}" for v in row))
-
-
 def draw_stats(frame, records):
-    """Panel con la estadística encima de la imagen (tecla e en main.py)."""
+    """
+    Panel con las estadísticas.
+    """
     s, M = summary(records), confusion(records)
     out = (frame * 0.25).astype(np.uint8)                    # oscurecer la imagen de fondo
     white, green, red, grey = (255, 255, 255), (0, 220, 0), (60, 60, 255), (170, 170, 170)
@@ -65,10 +43,8 @@ def draw_stats(frame, records):
         cv2.putText(out, msg, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
 
     text("ESTADISTICA DE LA SESION", 15, 30, 0.7)
-    # text(f"Fichas: {s['total']}   ok: {s['ok']}   mal: {s['bad']}   acierto: {s['accuracy']:.0f}%", 15, 60)
-    # text(f"Tiempo medio por ficha: {s['mean_time']:.1f} s", 15, 85)
-
-    # Aciertos por color: barra verde (ok) + barra roja (mal)
+   
+    
     y = 115
     for c in COLORS:
         v = s["by_color"][c]

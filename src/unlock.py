@@ -1,11 +1,3 @@
-"""Sistema de seguridad: desbloqueo por la FORMA de las fichas (el color da igual).
-
-Sobre la mesa, sin plantilla, se van dejando fichas una a una. Una ficha NUEVA que se
-queda quieta y con la misma forma UNLOCK_STABLE_FRAMES frames se añade a la secuencia.
-Con 4 fichas: CONCEDIDO si coincide con config.UNLOCK_SEQUENCE, DENEGADO si no (no se
-dice cuál falló). La secuencia se olvida tras DENEGADO, tras UNLOCK_TIMEOUT s sin fichas
-nuevas o con la tecla r.
-"""
 import cv2
 import numpy as np
 
@@ -16,7 +8,6 @@ READING, GRANTED, DENIED = "LEYENDO", "CONCEDIDO", "DENEGADO"
 
 
 def segment_pieces(frame):
-    """Fichas = píxeles muy saturados (la mesa no lo es) + apertura. Devuelve HSV y máscara."""
     hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, (0, C.UNLOCK_SAT_MIN, 60), (180, 255, 255))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
@@ -31,13 +22,15 @@ class Unlock:
     def __init__(self):
         self.sequence = []
         self.state = READING
-        self.used = []           # fichas ya contadas: [centro, frames sin verla]
+        self.used = []           
         self.pieces = []         # fichas del último frame (para dibujar)
-        self.cand, self.count = None, 0    # ficha nueva que se está mirando y frames que lleva quieta
+        self.cand, self.count = None, 0    
         self.t_last = self.t_result = None
 
     def forget(self):
-        """Empieza otra secuencia; las fichas que siguen en la mesa no se vuelven a contar."""
+        """
+        Empieza otra secuencia, no se cuentan las fichas que siguen en la mesa
+        """
         self.sequence, self.state = [], READING
         self.cand, self.count = None, 0
 
@@ -53,7 +46,7 @@ class Unlock:
         if self.sequence and now - self.t_last > C.UNLOCK_TIMEOUT:
             self.forget()
 
-        # Fichas ya contadas: se sigue su posición; si dejan de verse 30 frames, se olvidan
+        # Fichas ya contadas, si dejan de verse 30 frames, se olvidan
         for u in self.used:
             close = [p["center"] for p in self.pieces if near(p["center"], [u[0]], 2 * C.UNLOCK_MATCH_PX)]
             if close:
@@ -63,7 +56,7 @@ class Unlock:
                 u[1] += 1
         self.used = [u for u in self.used if u[1] < 30]
 
-        # Fichas nuevas = lejos de las ya contadas. Se mira la más cercana a la candidata.
+        # Fichas nuevas
         new = [p for p in self.pieces if not near(p["center"], [u[0] for u in self.used])]
         if not new:
             self.cand, self.count = None, 0
@@ -75,7 +68,7 @@ class Unlock:
         else:
             self.cand, self.count = (p["center"], p["shape"]), 1
 
-        if self.count >= C.UNLOCK_STABLE_FRAMES:          # aceptada
+        if self.count >= C.UNLOCK_STABLE_FRAMES:          
             self.used.append([p["center"], 0])
             self.sequence.append(p["shape"])
             self.cand, self.count = None, 0
@@ -92,7 +85,9 @@ class Unlock:
             put_text(frame, p["shape"], (int(p["center"][0]) - 25, int(p["center"][1])), 0.6, col)
         n, size, gap = len(C.UNLOCK_SEQUENCE), 34, 10
         x0 = (frame.shape[1] - (n * size + (n - 1) * gap)) // 2
-        for i in range(n):          # una casilla por ficha de la contraseña (rellena = ya leída)
+
+        # Casilla por cada elemento de la contraseña
+        for i in range(n):          
             x = x0 + i * (size + gap)
             cv2.rectangle(frame, (x, 50), (x + size, 50 + size), (255, 255, 255), -1 if i < len(self.sequence) else 2)
         msg, col = {READING: (f"BLOQUEADO: coloca las fichas ({len(self.sequence)}/{n})", (255, 255, 255)),
@@ -103,6 +98,6 @@ class Unlock:
 
 
 def put_text(img, msg, org, scale=0.7, color=(255, 255, 255)):
-    """Texto con borde negro para que se lea sobre cualquier fondo."""
+    
     cv2.putText(img, msg, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 4, cv2.LINE_AA)
     cv2.putText(img, msg, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
