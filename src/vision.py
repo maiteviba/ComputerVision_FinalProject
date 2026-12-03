@@ -5,7 +5,7 @@
     Lab 3  -> clean_mask           (gaussiano, apertura y cierre)
     Lab 4  -> find_template, template_homography, to_mm   (contornos + homografía)
     Lab 5  -> make_background, foreground                 (diferencia con un fondo)
-    Formas -> describe_shape, classify_shape, find_shapes (contornos con jerarquía)
+    Formas -> describe_shape, classify_shape, count_holes, find_shapes (contornos con jerarquía)
 """
 import cv2
 import numpy as np
@@ -125,7 +125,8 @@ def make_background(frames):
 
 def foreground(blurred, background):
     """Primer plano = píxeles que cambian respecto al fondo (absdiff, máximo de los 3 canales)."""
-    diff = cv2.absdiff(blurred, background).max(axis=2)
+    b, g, r = cv2.split(cv2.absdiff(blurred, background))
+    diff = cv2.max(cv2.max(b, g), r)          # cv2.max es mucho más rápido que .max(axis=2) de NumPy
     _, fg = cv2.threshold(diff, C.FG_THRESHOLD, 255, cv2.THRESH_BINARY)
     return cv2.dilate(fg, np.ones((5, 5), np.uint8))
 
@@ -154,17 +155,21 @@ def detect_pieces(frame, H, background, bg_masks):
         mask = cv2.bitwise_and(mask, fg)
         mask = cv2.bitwise_and(mask, cv2.bitwise_not(bg_masks[color]))
         masks[color] = clean_mask(mask)
-        contours, _ = cv2.findContours(masks[color], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        for cnt in contours:
-            if cv2.contourArea(cnt) < 30:
+        # RETR_CCOMP: los hijos de cada contorno son sus agujeros (como en find_shapes)
+        contours, hierarchy = cv2.findContours(masks[color], cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        for k, cnt in enumerate(contours):
+            if hierarchy[0][k][3] != -1 or cv2.contourArea(cnt) < 30:    # agujero o ruido
                 continue
             area_mm = cv2.contourArea(to_mm(cnt, H))
             if not (C.MIN_AREA_MM2 <= area_mm <= C.MAX_AREA_MM2):
                 continue
             M = cv2.moments(cnt)
             center = (M["m10"] / M["m00"], M["m01"] / M["m00"])
+            holes, stains = count_holes(contours, hierarchy[0], k)
             detections.append({"color": color, "contour": cnt, "center_px": center,
-                               "center_mm": tuple(to_mm([center], H)[0]), "area_mm2": area_mm})
+                               "center_mm": tuple(to_mm([center], H)[0]), "area_mm2": area_mm,
+                               "holes": holes, "stains": stains,
+                               "shape": classify_shape(describe_shape(cnt, holes))})
     hand = hand_mask(fg, any_color)
     near = cv2.dilate(hand, np.ones((2 * C.HAND_MARGIN_PX + 1,) * 2, np.uint8))
     for d in detections:
@@ -180,8 +185,9 @@ def hand_mask(fg, any_color):
     hand = cv2.bitwise_and(fg, cv2.bitwise_not(any_color))
     hand = cv2.morphologyEx(hand, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(hand)
-    big = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= C.HAND_MIN_AREA_FRAC * hand.size]
-    return np.isin(labels, big).astype(np.uint8) * 255
+    keep = np.zeros(n, np.uint8)                # tabla: 255 para las regiones grandes
+    keep[1:][stats[1:, cv2.CC_STAT_AREA] >= C.HAND_MIN_AREA_FRAC * hand.size] = 255
+    return keep[labels]
 
 
 # ============================================================ Formas (desbloqueo)
@@ -208,6 +214,25 @@ def classify_shape(d):
     return "T4" if d["vertices"] >= 8 else "L4"
 
 
+def count_holes(contours, hierarchy, i):
+    """Huecos del contorno i (sus hijos en la jerarquía de RETR_CCOMP), separados en:
+        agujeros: redondos y pequeños (circularidad = 4·pi·área / perímetro²)
+        manchas:  el resto de huecos de tamaño apreciable (papel, suciedad... = defecto)
+    """
+    area = cv2.contourArea(contours[i])
+    holes, stains, child = 0, 0, hierarchy[i][2]
+    while child != -1:
+        a = cv2.contourArea(contours[child])
+        circularity = 4 * np.pi * a / max(cv2.arcLength(contours[child], True) ** 2, 1e-6)
+        if a >= C.HOLE_MIN_FRAC * area:
+            if a <= C.HOLE_MAX_FRAC * area and circularity >= C.HOLE_MIN_CIRCULARITY:
+                holes += 1
+            else:
+                stains += 1
+        child = hierarchy[child][0]
+    return holes, stains
+
+
 def find_shapes(mask, min_area):
     """Fichas de una máscara binaria con su forma. RETR_CCOMP: los hijos son los agujeros."""
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
@@ -223,12 +248,7 @@ def find_shapes(mask, min_area):
         x, y, w, h = cv2.boundingRect(c)
         if x <= 4 or y <= 4 or x + w >= W - 4 or y + h >= H - 4:  # toca el borde: se ve a medias
             continue
-        holes, child = 0, hierarchy[i][2]
-        while child != -1:
-            if C.HOLE_MIN_FRAC * area <= cv2.contourArea(contours[child]) <= C.HOLE_MAX_FRAC * area:
-                holes += 1
-            child = hierarchy[child][0]
-        d = describe_shape(c, holes)
+        d = describe_shape(c, count_holes(contours, hierarchy, i)[0])
         M = cv2.moments(c)
         d.update(contour=c, center=(M["m10"] / M["m00"], M["m01"] / M["m00"]), shape=classify_shape(d))
         pieces.append(d)

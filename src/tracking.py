@@ -8,7 +8,7 @@ Todo en mm sobre la mesa (gracias a la homografía). Cada frame:
     4. BORRAR    los tracks que llevan demasiado sin verse.
     5. CREAR     un track por cada detección sin asociar.
 """
-from collections import deque
+from collections import Counter, deque
 import itertools
 
 import cv2
@@ -40,6 +40,7 @@ def make_kalman(x, y):
 class Track:
     def __init__(self, det):
         self.id = next(_ids)
+        self.shapes = deque([(det["shape"], det["holes"], det["stains"])], maxlen=C.STILL_FRAMES)  # votos recientes
         self.color = det["color"]
         self.kf = make_kalman(*det["center_mm"])
         self.det = det                       # última detección asociada
@@ -50,6 +51,16 @@ class Track:
         self.predicted = det["center_mm"]
         self.placed_mm = None
         self.result = None                   # True / False cuando se evalúa
+
+    @property
+    def shape(self):
+        """(forma, agujeros, manchas) más votado en los últimos STILL_FRAMES frames: al
+        colocarse, son justo los frames en que la ficha ha estado quieta."""
+        return Counter(self.shapes).most_common(1)[0][0]
+
+    @property
+    def velocity(self):
+        return float(self.kf.statePost[2, 0]), float(self.kf.statePost[3, 0])
 
     @property
     def position(self):
@@ -92,6 +103,7 @@ def update_tracks(tracks, detections):
         t, d = tracks[i], detections[j]
         t.kf.correct(np.array([[d["center_mm"][0]], [d["center_mm"][1]]], np.float32))
         t.det, t.hits, t.missing = d, t.hits + 1, 0
+        t.shapes.append((d["shape"], d["holes"], d["stains"]))
         t.history.append(d["center_mm"])
         t.trail.append(d["center_px"])
         if t.hits < C.MIN_HITS:

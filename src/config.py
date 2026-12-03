@@ -12,6 +12,8 @@ LOG_DIR = OUTPUT_DIR / "logs"
 # Webcam: 0, 1... | DroidCam: "http://IP:4747/video/force/1280x720" | vídeo: ruta al .mp4
 VIDEO_SOURCE = "http://172.20.10.1:4747/video/force/1280x720"
 
+PROC_WIDTH = 640           # ancho (px) al que se procesa cada frame; más pequeño = más rápido
+
 # ----------------------------------------------------------------- plantilla
 # 2 hojas A4 en vertical, una junto a otra; cada hoja con 2 marcos de color -> rejilla 2x2.
 # Medidas en mm, origen en la esquina superior izquierda de la hoja izquierda.
@@ -70,8 +72,24 @@ UNLOCK_MATCH_PX = 25         # a menos de esto de una ya aceptada = la misma fic
 UNLOCK_TIMEOUT = 20.0        # s sin fichas nuevas -> se olvida la secuencia
 UNLOCK_RESULT_SECONDS = 2.5  # tiempo que se muestra ACCESO DENEGADO
 
-HOLE_MIN_FRAC, HOLE_MAX_FRAC = 0.004, 0.15   # tamaño de un agujero respecto a la ficha
+# Hueco dentro de una ficha: es AGUJERO si es redondo y pequeño; si no, es una MANCHA (defecto).
+# Medido en los vídeos: agujeros reales con circularidad >= 0.85 y <= 3.5 % del área de la ficha;
+# un papel encima de la ficha dio circularidad 0.55 y 11.5 %.
+HOLE_MIN_FRAC, HOLE_MAX_FRAC = 0.004, 0.07   # tamaño de un agujero respecto a la ficha
+HOLE_MIN_CIRCULARITY = 0.70                  # 4·pi·área / perímetro² (1 = círculo perfecto)
 APPROX_EPS = 0.025                           # tolerancia de approxPolyDP
 SOLID_RECT = 0.93                            # solidez a partir de la cual es un rectángulo
 
 FEEDBACK_SECONDS = 2.0       # tiempo que se muestra CORRECTO / INCORRECTO
+
+# ----------------------------------------------------------------- ampliaciones
+# 1. Control de calidad:
+#    - MANCHA: hueco dentro de la ficha que no es un agujero redondo (papel, suciedad...). Se
+#      comprueba siempre.
+#    - AGUJEROS: debe tener los de su forma. Solo se comprueba si la ficha no toca un marco de
+#      su mismo color (ese trozo se pierde al restar el fondo y faltarían agujeros).
+EXPECTED_HOLES = {"barra2": 2, "barra3": 3, "barra4": 4, "cuadrado": 4, "L3": 3, "L4": 4, "T4": 4}
+
+# 2. Predicción con Kalman: aviso si la ficha va hacia una zona que no es la suya
+PREDICT_FRAMES = 20          # cuántos frames se extrapola la posición (x + vx·k)
+PREDICT_MIN_SPEED = 1.0      # mm/frame: más lenta que esto no se predice

@@ -65,8 +65,8 @@ def draw_stats(frame, records):
         cv2.putText(out, msg, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
 
     text("ESTADISTICA DE LA SESION", 15, 30, 0.7)
-    text(f"Fichas: {s['total']}   ok: {s['ok']}   mal: {s['bad']}   acierto: {s['accuracy']:.0f}%", 15, 60)
-    text(f"Tiempo medio por ficha: {s['mean_time']:.1f} s", 15, 85)
+    # text(f"Fichas: {s['total']}   ok: {s['ok']}   mal: {s['bad']}   acierto: {s['accuracy']:.0f}%", 15, 60)
+    # text(f"Tiempo medio por ficha: {s['mean_time']:.1f} s", 15, 85)
 
     # Aciertos por color: barra verde (ok) + barra roja (mal)
     y = 115
