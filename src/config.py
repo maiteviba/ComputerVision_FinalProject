@@ -3,10 +3,8 @@ from pathlib import Path
 
 # ----------------------------------------------------------------- rutas
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "data"
 OUTPUT_DIR = ROOT / "Output"
 CALIBRATION_FILE = OUTPUT_DIR / "camera_calibration.npz"   # lo genera calibracionCamara.ipynb
-LOG_DIR = OUTPUT_DIR / "logs"
 
 # ----------------------------------------------------------------- cámara
 # Webcam: 0, 1... | DroidCam: "http://IP:4747/video/force/1280x720" | vídeo: ruta al .mp4

@@ -15,11 +15,12 @@ import config as C
 
 # ============================================================ Lab 2: calibración
 def load_calibration(path):
-    """Carga K y los coeficientes de distorsión guardados por calibracionCamara.ipynb."""
+    """Carga K, los coeficientes de distorsión y el tamaño (ancho, alto) de las fotos del damero,
+    guardados por calibracionCamara.ipynb."""
     if not path.exists():
         return None
     data = np.load(path)
-    return data["K"], data["dist"]
+    return data["K"], data["dist"], tuple(int(v) for v in data["image_size"])
 
 
 def undistort_maps(K, dist, frame_size):
@@ -143,7 +144,7 @@ def detect_pieces(frame, H, background, bg_masks):
     """Fichas de la plantilla: color AND primer plano AND NOT color del fondo.
 
     Devuelve (detecciones, máscaras por color, máscara de la mano). Cada detección es un dict
-    con color, contorno, centro en px y en mm, área en mm² y si la mano la está tocando.
+    con color, contorno, centro en px y en mm y si la mano la está tocando.
     """
     blurred, hsv = to_hsv(frame)
     fg = foreground(blurred, background)
@@ -167,7 +168,7 @@ def detect_pieces(frame, H, background, bg_masks):
             center = (M["m10"] / M["m00"], M["m01"] / M["m00"])
             holes, stains = count_holes(contours, hierarchy[0], k)
             detections.append({"color": color, "contour": cnt, "center_px": center,
-                               "center_mm": tuple(to_mm([center], H)[0]), "area_mm2": area_mm,
+                               "center_mm": tuple(to_mm([center], H)[0]),
                                "holes": holes, "stains": stains,
                                "shape": classify_shape(describe_shape(cnt, holes))})
     hand = hand_mask(fg, any_color)

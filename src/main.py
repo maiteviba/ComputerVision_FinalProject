@@ -2,7 +2,6 @@
 
     python main.py                                    # cámara de config.VIDEO_SOURCE (DroidCam)
     python main.py --source 0                         # webcam
-    python main.py --source ../data/clasificacion.mp4 --skip-unlock --record ../Output/demo.mp4
 
 Fases (se pasa de una a otra sola):
     1. DESBLOQUEO     fichas sobre la mesa, sin plantilla; se reconoce su FORMA (unlock.py)
@@ -13,7 +12,6 @@ Fases (se pasa de una a otra sola):
 Teclas: q salir | r reiniciar el desbloqueo | k volver a detectar la plantilla | p pausa | e estadística
 """
 import argparse
-import csv
 import threading
 import time
 
@@ -64,7 +62,7 @@ def touches_frame(t, bg_masks):
     return cv2.countNonZero(cv2.bitwise_and(piece, bg_masks[t.color])) > 0
 
 
-def evaluate(t, zones, bg_masks, evaluated, writer, seconds):
+def evaluate(t, zones, bg_masks, evaluated):
     """¿Está la ficha en la zona de su color y sin defectos? Devuelve (texto, color BGR) o None.
 
     `evaluated` guarda las fichas ya evaluadas que siguen en la plantilla: si es la misma
@@ -88,9 +86,6 @@ def evaluate(t, zones, bg_masks, evaluated, writer, seconds):
     defect = stains > 0 or missing
     t.result = (zone == t.color) and not defect
     evaluated.append({"color": t.color, "pos": t.placed_mm, "zone": zone, "ok": t.result})
-    writer.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), t.id, t.color, shape, holes, stains,
-                     "si" if checked else "no", int(defect), round(t.placed_mm[0], 1), round(t.placed_mm[1], 1),
-                     zone, int(t.result), round(seconds, 1)])
     name = f"{t.color} {shape}"
     if stains:
         return f"DEFECTUOSA: {name} con mancha", (0, 0, 255)
@@ -148,7 +143,6 @@ def main():
     ap.add_argument("--source", default=C.VIDEO_SOURCE, help="índice de cámara, URL o vídeo")
     ap.add_argument("--skip-unlock", action="store_true", help="empezar ya desbloqueado")
     ap.add_argument("--no-undistort", action="store_true")
-    ap.add_argument("--record", help="guardar el vídeo de salida (.mp4)")
     args = ap.parse_args()
 
     source = int(args.source) if str(args.source).isdigit() else args.source
@@ -173,13 +167,7 @@ def main():
     records = []                                   # estadística: una entrada por ficha evaluada
     first_seen = {}                                # id de ficha -> momento en que apareció
     show_stats = False
-    C.LOG_DIR.mkdir(parents=True, exist_ok=True)
-    log_path = C.LOG_DIR / f"session_{time.strftime('%Y%m%d_%H%M%S')}.csv"
-    log_file = open(log_path, "w", newline="", encoding="utf-8")
-    writer = csv.writer(log_file)
-    writer.writerow(["timestamp", "track_id", "color", "shape", "holes", "stains", "qc_checked", "defect",
-                     "x_mm", "y_mm", "zone", "correct", "seconds"])
-    out_video, paused, fps, t_prev = None, False, 0.0, time.time()
+    paused, fps, t_prev = False, 0.0, time.time()
     window_size = None
 
     while True:
@@ -188,9 +176,15 @@ def main():
             if not ok:
                 break
             frame_idx += 1
-            if calib is not None:                  # Lab 2: corrección de la distorsión
-                if maps is None:
-                    maps = undistort_maps(*calib, (frame.shape[1], frame.shape[0]))
+            if calib is not None and maps is None:  # Lab 2: corrección de la distorsión
+                K, dist, size = calib
+                if size == (frame.shape[1], frame.shape[0]):
+                    maps = undistort_maps(K, dist, size)
+                else:                              # K solo vale para el tamaño de las fotos del damero
+                    print(f"Calibración hecha a {size[0]}x{size[1]} y la cámara da "
+                          f"{frame.shape[1]}x{frame.shape[0]}: no se corrige la distorsión")
+                    calib = None
+            if maps is not None:
                 frame = cv2.remap(frame, maps[0], maps[1], cv2.INTER_LINEAR)
             if window_size is None:                # la ventana se muestra al tamaño ORIGINAL de la cámara
                 window_size = (frame.shape[1], frame.shape[0])
@@ -238,12 +232,11 @@ def main():
                     first_seen.setdefault(t.id, clock())
                 for t in placed:
                     seconds = clock() - first_seen[t.id]   # desde que apareció hasta que se colocó
-                    msg = evaluate(t, zones, bg_masks, evaluated, writer, seconds)
+                    msg = evaluate(t, zones, bg_masks, evaluated)
                     if msg:
                         stats["ok" if t.result else "bad"] += 1
                         records.append({"color": t.color, "zone": zone_at(t.placed_mm, zones),
-                                        "ok": t.result, "seconds": seconds,
-                                        "shape": t.shape[0], "defect": msg[0].startswith("DEFECTUOSA")})
+                                        "ok": t.result, "seconds": seconds})
                         feedback = (*msg, clock() + C.FEEDBACK_SECONDS)
                         print(f"[{frame_idx}] {msg[0]}")
                 if feedback and clock() > feedback[2]:
@@ -257,12 +250,6 @@ def main():
             t_prev = now
             put_text(view, f"FPS: {fps:.1f}", (view.shape[1] - 110, 55), 0.5)
 
-            if args.record:
-                if out_video is None:
-                    video_size = (view.shape[1], view.shape[0])
-                    out_video = cv2.VideoWriter(args.record, cv2.VideoWriter_fourcc(*"mp4v"), fps_video,
-                                                (view.shape[1], view.shape[0]))
-                out_video.write(cv2.resize(view, video_size) if view.shape[1::-1] != video_size else view)
 
         cv2.imshow("Clasificador", view)
         key = cv2.waitKey(1) & 0xFF
@@ -280,18 +267,12 @@ def main():
     if not is_file:
         reader.ok = False
     cap.release()
-    if out_video is not None:
-        out_video.release()
-    log_file.close()
     cv2.destroyAllWindows()
     print(f"Fase final: {phase} | desbloqueo leído: {unlock.sequence}")
     print(f"Fichas evaluadas: {stats['ok'] + stats['bad']}  correctas: {stats['ok']}  "
-          f"incorrectas: {stats['bad']}  -> {log_path}")
-    if records:                                   # estadística: por consola y como imagen
+          f"incorrectas: {stats['bad']}")
+    if records:                                   # estadística por consola
         print_stats(records)
-        img_path = C.OUTPUT_DIR / f"estadistica_{time.strftime('%Y%m%d_%H%M%S')}.png"
-        cv2.imwrite(str(img_path), draw_stats(cv2.resize(view, window_size), records))   # sobre la última imagen
-        print("Panel guardado en", img_path)
 
 
 if __name__ == "__main__":
